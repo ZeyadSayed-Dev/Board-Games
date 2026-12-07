@@ -1,0 +1,38 @@
+#pragma once
+
+#include "BoardGame_Framework.h" // Your bgf header
+#include <array>
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
+#include <set>
+
+class Numerical : public bgf::Board<int>
+{
+private:
+    static constexpr int BLANK = 0;
+    std::set<int> used_numbers;
+    bool check_three_cells(int a, int b, int c) const;
+
+public:
+    Numerical();
+
+    bool update_board(const bgf::Move<int> &move) override;
+    bool is_win(const bgf::Player<int> &player) const override;
+    bool is_draw(const bgf::Player<int> &player) const override;
+    std::vector<bgf::Move<int>> get_valid_moves(int symbol) const override;
+};
+
+class NumericalConsoleUI : public bgf::ConsoleUI<int>
+{
+private:
+    bgf::PlayerType confirm_player_type(const std::string &label);
+    std::shared_ptr<bgf::Player<int>> create_single_player(const std::string &label, int symbol);
+
+public:
+    NumericalConsoleUI();
+
+    std::array<std::shared_ptr<bgf::Player<int>>, 2> setup_players() override;
+    std::optional<bgf::Move<int>> get_human_move(const bgf::Player<int> &player) override;
+};
