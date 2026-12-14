@@ -34,7 +34,6 @@ bool MisereBoard::undo_move(const bgf::Move<char>& move) {
 }
 
 bool MisereBoard::is_win(const bgf::Player<char>& player) const {
-    // In Misere, completing three in a row means you lose, not win.
     (void)player;
     return false;
 }
@@ -54,7 +53,6 @@ bool MisereBoard::is_lose(const bgf::Player<char>& player) const {
 }
 
 bool MisereBoard::is_draw(const bgf::Player<char>& player) const {
-    // Draw if board is full and the player has not made three in a row.
     return n_moves == 9 && !is_lose(player);
 }
 
