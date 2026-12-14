@@ -16,7 +16,6 @@ public:
 
     bool update_board(const bgf::Move<char>& move) override;
     bool undo_move(const bgf::Move<char>& move) override;
-    // In Misere: making three in a row means you LOSE, so no one "wins" by making three.
     bool is_win(const bgf::Player<char>& player) const override;
     bool is_lose(const bgf::Player<char>& player) const override;
     bool is_draw(const bgf::Player<char>& player) const override;
