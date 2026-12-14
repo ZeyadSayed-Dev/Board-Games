@@ -1,4 +1,4 @@
-#include "Pyramid_Game.h"
+#include "Pyramid_Tic-Tac-Toe.h"
 #include <iomanip>
 #include <iostream>
 #include <limits>
