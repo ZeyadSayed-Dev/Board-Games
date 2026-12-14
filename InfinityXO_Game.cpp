@@ -4,10 +4,6 @@
 #include <limits>
 #include <utility>
 
-// ============================================================
-// InfinityXOBoard
-// ============================================================
-
 InfinityXOBoard::InfinityXOBoard()
     : bgf::Board<char>(3, 3, BLANK) {
 }
@@ -39,7 +35,6 @@ bool InfinityXOBoard::update_board(const bgf::Move<char>& move) {
     const int y = move.get_y();
     const char symbol = move.get_symbol();
 
-    // 1) Validate symbol and bounds.
     if (symbol != 'X' && symbol != 'O') {
         return false;
     }
@@ -48,17 +43,14 @@ bool InfinityXOBoard::update_board(const bgf::Move<char>& move) {
         return false;
     }
 
-    // 2) Marks may only be placed on an empty cell.
     if (board[x][y] != BLANK) {
         return false;
     }
 
-    // 3) Does the player already have 3 marks? Then the oldest must go.
     const int count = count_marks(symbol);
     const int oldest = oldest_index(symbol);
     const bool will_remove = (count == 3);
 
-    // 4) If removing, make sure the oldest mark is really on the board.
     if (will_remove) {
         if (oldest == -1) {
             return false;
@@ -75,11 +67,9 @@ bool InfinityXOBoard::update_board(const bgf::Move<char>& move) {
         history.erase(history.begin() + oldest);
     }
 
-    // 5) Place the new mark.
     board[x][y] = symbol;
     history.push_back(move);
 
-    // 6) n_moves = number of marks currently on the board.
     n_moves = static_cast<int>(history.size());
 
     return true;
@@ -100,7 +90,6 @@ bool InfinityXOBoard::is_win(const bgf::Player<char>& player) const {
 }
 
 bool InfinityXOBoard::is_draw(const bgf::Player<char>&) const {
-    // There are no draws in Infinity X-O.
     return false;
 }
 
@@ -109,7 +98,6 @@ InfinityXOBoard::get_valid_moves(char symbol) const {
     std::vector<bgf::Move<char>> moves;
     moves.reserve(static_cast<std::size_t>(rows * columns));
 
-    // 1) Every empty cell.
     for (int i = 0; i < rows; ++i) {
         for (int j = 0; j < columns; ++j) {
             if (board[i][j] == BLANK) {
