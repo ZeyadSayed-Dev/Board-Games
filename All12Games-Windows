@@ -1,0 +1,1194 @@
+#define NOMINMAX
+#include <windows.h>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <deque>
+#include <fstream>
+#include <limits>
+#include <memory>
+#include <optional>
+#include <random>
+#include <set>
+#include <sstream>
+#include <string>
+#include <utility>
+#include <vector>
+
+// Unchanged framework and all 12 game files
+#include "BoardGame_Framework.h"
+#include "XO_Game.h"
+#include "SUS.h"
+#include "Four-in-a-row.h"
+#include "FiveXO_Game.h"
+#include "Word Tic-tac-toe.h"
+#include "Misere_Game.h"
+#include "Diamond_Game.h"
+#include "FourByFour_Game.h"
+#include "Pyramid_Tic-Tac-Toe.h"
+#include "Numerical.h"
+#include "InfinityXO_Game.h"
+#include "MemoryXO_Game.h"
+
+namespace
+{
+
+enum class GameId
+{
+    XO = 0,
+    SUS,
+    FOUR_IN_A_ROW,
+    FIVE_XO,
+    WORD_XO,
+    MISERE,
+    DIAMOND,
+    FOUR_BY_FOUR,
+    PYRAMID,
+    NUMERICAL,
+    INFINITY_XO,
+    MEMORY_XO,
+    COUNT
+};
+
+enum class OpponentMode
+{
+    VS_SMART_AI = 0,
+    VS_RANDOM = 1,
+    TWO_PLAYERS = 2
+};
+
+struct GameMeta
+{
+    GameId id;
+    const char *title;
+    const char *rules;
+    int rows;
+    int cols;
+};
+
+constexpr GameMeta kGames[static_cast<int>(GameId::COUNT)] = {
+    {GameId::XO, "1. Classic XO (3x3)", "Classic 3x3 Tic-Tac-Toe. Align 3 in a row to win.", 3, 3},
+    {GameId::SUS, "2. SUS Sequence", "P1 places S, P2 places U. Score +1 per S-U-S line formed.", 3, 3},
+    {GameId::FOUR_IN_A_ROW, "3. Four-in-a-Row", "6x7 gravity grid. Click any column to drop X or O.", 6, 7},
+    {GameId::FIVE_XO, "4. 5x5 Tic-Tac-Toe", "Play 24 turns. Most 3-in-a-row sequences wins.", 5, 5},
+    {GameId::WORD_XO, "5. Word Tic-Tac-Toe", "Pick a letter (A-Z) below, then click a cell to form a 3-letter word.", 3, 3},
+    {GameId::MISERE, "6. Misere XO (3x3)", "Avoid 3-in-a-row of your own mark! Making 3 loses.", 3, 3},
+    {GameId::DIAMOND, "7. Diamond (7x7)", "Win by holding an intersecting 4-line and 3-line in different directions.", 7, 7},
+    {GameId::FOUR_BY_FOUR, "8. 4x4 Moving XO", "Click your piece, then click an adjacent empty cell to slide & align 3.", 4, 4},
+    {GameId::PYRAMID, "9. Pyramid (3x5)", "Align 3 across any horizontal, vertical, or diagonal pyramid line.", 3, 5},
+    {GameId::NUMERICAL, "10. Numerical (15)", "P1 uses odd digits, P2 uses even digits. First line summing to 15 wins.", 3, 3},
+    {GameId::INFINITY_XO, "11. Infinity XO", "Max 3 marks per player; 4th move removes your oldest mark.", 3, 3},
+    {GameId::MEMORY_XO, "12. Memory XO", "Placed marks hide as '?' until someone wins or the board fills.", 3, 3}};
+
+// Control IDs
+constexpr int IDC_GAME_BASE = 1000;   // 1000..1011
+constexpr int IDC_MODE_AI = 2001;
+constexpr int IDC_MODE_RANDOM = 2002;
+constexpr int IDC_MODE_HUMAN = 2003;
+constexpr int IDC_BTN_HINT = 2004;
+constexpr int IDC_CELL_BASE = 3000;   // 3000..3048 (up to 7x7)
+constexpr int IDC_LETTER_BASE = 4000; // 4000..4025 (A-Z)
+constexpr int IDC_NUM_BASE = 4101;    // 4101..4109 (1-9)
+
+// Beige / Brown / Sky Blue / White Theme Colors
+constexpr COLORREF CLR_BEIGE_BG = RGB(245, 239, 230);     // #F5EFE6
+constexpr COLORREF CLR_BEIGE_PANEL = RGB(236, 226, 211);  // #ECE2D3
+constexpr COLORREF CLR_WHITE = RGB(255, 255, 255);        // #FFFFFF
+constexpr COLORREF CLR_BROWN_DARK = RGB(62, 39, 35);      // #3E2723
+constexpr COLORREF CLR_BROWN_BORDER = RGB(215, 199, 178); // #D7C7B2
+constexpr COLORREF CLR_UMBER_TEXT = RGB(44, 33, 30);      // #2C211E
+constexpr COLORREF CLR_SKY_STRONG = RGB(2, 132, 199);     // #0284C7
+constexpr COLORREF CLR_SKY_TINT = RGB(224, 242, 254);
+
+// Global UI & Game State
+GameId g_activeGame = GameId::XO;
+OpponentMode g_mode = OpponentMode::VS_SMART_AI;
+
+std::unique_ptr<bgf::GameEngine<char>> g_charGame;
+std::unique_ptr<bgf::GameEngine<int>> g_numGame;
+std::shared_ptr<const WordDictionary> g_wordDict;
+
+char g_selectedLetter = 'A';
+int g_selectedNum = 1;
+bool g_numUsed[10] = {};
+std::optional<std::pair<int, int>> g_fourByFourOrigin;
+std::optional<std::pair<int, int>> g_hintCell;
+std::string g_hintMessage;
+
+// Win32 Handles
+HWND g_gameButtons[static_cast<int>(GameId::COUNT)] = {};
+HWND g_cells[7][7] = {};
+HWND g_letterBtns[26] = {};
+HWND g_numBtns[10] = {};
+HWND g_statusText = nullptr;
+HWND g_rulesText = nullptr;
+HWND g_pickerLabel = nullptr;
+
+HBRUSH g_bgBrush = nullptr;
+HFONT g_titleFont = nullptr;
+HFONT g_uiFont = nullptr;
+HFONT g_cellFontLarge = nullptr;
+HFONT g_cellFontMed = nullptr;
+HFONT g_cellFontSmall = nullptr;
+
+// ============================================================================
+// Helper Dictionary Loader (Current dir or executable dir + built-in fallback)
+// ============================================================================
+
+std::shared_ptr<const WordDictionary> LoadBestDictionary()
+{
+    if (auto d = load_word_dictionary("dic.txt"))
+        return d;
+
+    char exePath[MAX_PATH] = {};
+    if (GetModuleFileNameA(nullptr, exePath, MAX_PATH) > 0)
+    {
+        std::string dir(exePath);
+        auto pos = dir.find_last_of("\\/");
+        if (pos != std::string::npos)
+        {
+            if (auto d = load_word_dictionary(dir.substr(0, pos + 1) + "dic.txt"))
+                return d;
+        }
+    }
+
+    auto fallback = std::make_shared<WordDictionary>();
+    const char *common[] = {"CAT", "DOG", "SUN", "SKY", "WIN", "TOP", "BOX", "RED", "ICE", "CAR", "ART", "MAP", "NET", "ONE", "TWO", "TEN"};
+    for (const char *w : common)
+        fallback->insert(w);
+    return fallback;
+}
+
+// ============================================================================
+// Smart AI Players for All 12 Games (Works cleanly alongside unchanged boards)
+// ============================================================================
+
+class UnifiedCharSmartAI : public bgf::Player<char>
+{
+private:
+    GameId gameId;
+    std::shared_ptr<const WordDictionary> dict;
+    std::mt19937 rng{std::random_device{}()};
+
+    static bool hasThree3x3(const std::vector<std::vector<char>> &b, char s)
+    {
+        for (int i = 0; i < 3; ++i)
+        {
+            if ((b[i][0] == s && b[i][1] == s && b[i][2] == s) ||
+                (b[0][i] == s && b[1][i] == s && b[2][i] == s))
+                return true;
+        }
+        return (b[0][0] == s && b[1][1] == s && b[2][2] == s) ||
+               (b[0][2] == s && b[1][1] == s && b[2][0] == s);
+    }
+
+    static bool hasWord3x3(const std::vector<std::vector<char>> &b, const WordDictionary &d)
+    {
+        static const int lines[8][3][2] = {
+            {{0, 0}, {0, 1}, {0, 2}}, {{1, 0}, {1, 1}, {1, 2}}, {{2, 0}, {2, 1}, {2, 2}},
+            {{0, 0}, {1, 0}, {2, 0}}, {{0, 1}, {1, 1}, {2, 1}}, {{0, 2}, {1, 2}, {2, 2}},
+            {{0, 0}, {1, 1}, {2, 2}}, {{0, 2}, {1, 1}, {2, 0}}};
+        for (const auto &line : lines)
+        {
+            char c0 = b[line[0][0]][line[0][1]];
+            char c1 = b[line[1][0]][line[1][1]];
+            char c2 = b[line[2][0]][line[2][1]];
+            if (c0 < 'A' || c0 > 'Z' || c1 < 'A' || c1 > 'Z' || c2 < 'A' || c2 > 'Z')
+                continue;
+            std::string w{c0, c1, c2};
+            std::string rw{c2, c1, c0};
+            if (d.count(w) || d.count(rw))
+                return true;
+        }
+        return false;
+    }
+
+public:
+    UnifiedCharSmartAI(std::string name, char symbol, GameId gid, std::shared_ptr<const WordDictionary> d = nullptr)
+        : bgf::Player<char>(std::move(name), symbol, bgf::PlayerType::AI), gameId(gid), dict(std::move(d)) {}
+
+    std::optional<bgf::Move<char>> choose_move() override
+    {
+        const bgf::Board<char> *boardPtr = this->get_board_ptr();
+        if (!boardPtr)
+            return std::nullopt;
+
+        if (gameId == GameId::WORD_XO && dict)
+        {
+            auto mat = boardPtr->get_board_matrix();
+            std::vector<std::pair<int, int>> empties;
+            for (int r = 0; r < 3; ++r)
+                for (int c = 0; c < 3; ++c)
+                    if (mat[r][c] == ' ')
+                        empties.emplace_back(r, c);
+
+            if (empties.empty())
+                return std::nullopt;
+
+            // Check immediate winning word
+            for (auto [r, c] : empties)
+            {
+                for (char ch = 'A'; ch <= 'Z'; ++ch)
+                {
+                    mat[r][c] = ch;
+                    if (hasWord3x3(mat, *dict))
+                        return bgf::Move<char>(r, c, ch);
+                    mat[r][c] = ' ';
+                }
+            }
+            const char hot[] = {'E', 'A', 'S', 'T', 'R', 'O', 'N', 'I', 'L'};
+            auto [br, bc] = empties[empties.size() / 2];
+            char pick = hot[std::uniform_int_distribution<int>(0, 8)(rng)];
+            return bgf::Move<char>(br, bc, pick);
+        }
+
+        auto moves = boardPtr->get_valid_moves(this->symbol);
+        if (moves.empty())
+            return std::nullopt;
+
+        char me = this->symbol;
+        char opp = (me == 'X') ? 'O' : (me == 'O') ? 'X' : (me == 'S') ? 'U' : 'S';
+
+        // Misere AI: avoid any move that completes 3-in-a-row of own symbol
+        if (gameId == GameId::MISERE)
+        {
+            std::vector<bgf::Move<char>> safe;
+            for (const auto &mv : moves)
+            {
+                auto sim = boardPtr->get_board_matrix();
+                sim[mv.get_x()][mv.get_y()] = me;
+                if (!hasThree3x3(sim, me))
+                    safe.push_back(mv);
+            }
+            if (!safe.empty())
+                return safe[std::uniform_int_distribution<int>(0, static_cast<int>(safe.size()) - 1)(rng)];
+            return moves[0];
+        }
+
+        // Generic tactical 1-ply win + block + center heuristic across board games
+        auto testPlayerWin = [&](const bgf::Move<char> &mv, char testSym) -> bool
+        {
+            // Clone if supported (XO, FiveXO, Infinity, Memory, Misere, Word)
+            if (auto cloned = boardPtr->clone())
+            {
+                bgf::Move<char> simMv(mv.get_x(), mv.get_y(), testSym, mv.get_origin());
+                if (cloned->update_board(simMv))
+                {
+                    bgf::Player<char> probe("Probe", testSym, bgf::PlayerType::AI);
+                    return cloned->is_win(probe);
+                }
+            }
+            return false;
+        };
+
+        // 1. Check immediate win (using clone where available or matrix rules)
+        for (const auto &mv : moves)
+        {
+            if (testPlayerWin(mv, me))
+                return mv;
+        }
+
+        // Specific matrix checks for non-cloneable boards (FourInARow, Diamond, FourByFour, Pyramid, SUS)
+        const auto mat = boardPtr->get_board_matrix();
+        int rows = boardPtr->get_rows();
+        int cols = boardPtr->get_columns();
+
+        if (gameId == GameId::FOUR_IN_A_ROW)
+        {
+            auto check4 = [](const std::vector<std::vector<char>> &b, char s) -> bool
+            {
+                for (int r = 0; r < 6; ++r)
+                    for (int c = 0; c <= 3; ++c)
+                        if (b[r][c] == s && b[r][c + 1] == s && b[r][c + 2] == s && b[r][c + 3] == s)
+                            return true;
+                for (int c = 0; c < 7; ++c)
+                    for (int r = 0; r <= 2; ++r)
+                        if (b[r][c] == s && b[r + 1][c] == s && b[r + 2][c] == s && b[r + 3][c] == s)
+                            return true;
+                for (int r = 0; r <= 2; ++r)
+                    for (int c = 0; c <= 3; ++c)
+                        if (b[r][c] == s && b[r + 1][c + 1] == s && b[r + 2][c + 2] == s && b[r + 3][c + 3] == s)
+                            return true;
+                for (int r = 3; r < 6; ++r)
+                    for (int c = 0; c <= 3; ++c)
+                        if (b[r][c] == s && b[r - 1][c + 1] == s && b[r - 2][c + 2] == s && b[r - 3][c + 3] == s)
+                            return true;
+                return false;
+            };
+            auto dropRow = [&](int c) -> int
+            {
+                for (int r = 5; r >= 0; --r)
+                    if (mat[r][c] == ' ')
+                        return r;
+                return -1;
+            };
+            for (const auto &mv : moves)
+            {
+                int r = dropRow(mv.get_y());
+                if (r != -1)
+                {
+                    auto sim = mat;
+                    sim[r][mv.get_y()] = me;
+                    if (check4(sim, me))
+                        return mv;
+                }
+            }
+            for (const auto &mv : moves)
+            {
+                int r = dropRow(mv.get_y());
+                if (r != -1)
+                {
+                    auto sim = mat;
+                    sim[r][mv.get_y()] = opp;
+                    if (check4(sim, opp))
+                        return mv;
+                }
+            }
+            // Prefer center columns
+            for (int prefCol : {3, 2, 4, 1, 5, 0, 6})
+            {
+                for (const auto &mv : moves)
+                    if (mv.get_y() == prefCol)
+                        return mv;
+            }
+        }
+
+        if (gameId == GameId::SUS)
+        {
+            auto countSUS = [](const std::vector<std::vector<char>> &b)
+            {
+                int t = 0;
+                for (int i = 0; i < 3; ++i)
+                {
+                    if (b[i][0] == 'S' && b[i][1] == 'U' && b[i][2] == 'S') ++t;
+                    if (b[0][i] == 'S' && b[1][i] == 'U' && b[2][i] == 'S') ++t;
+                }
+                if (b[0][0] == 'S' && b[1][1] == 'U' && b[2][2] == 'S') ++t;
+                if (b[0][2] == 'S' && b[1][1] == 'U' && b[2][0] == 'S') ++t;
+                return t;
+            };
+            int base = countSUS(mat);
+            int bestGain = -1;
+            bgf::Move<char> bestMv = moves[0];
+            for (const auto &mv : moves)
+            {
+                auto sim = mat;
+                sim[mv.get_x()][mv.get_y()] = me;
+                int g = countSUS(sim) - base;
+                if (g > bestGain)
+                {
+                    bestGain = g;
+                    bestMv = mv;
+                }
+            }
+            if (bestGain > 0)
+                return bestMv;
+        }
+
+        // 2. Check opponent block (for cloneable boards)
+        for (const auto &mv : moves)
+        {
+            if (testPlayerWin(mv, opp))
+                return mv;
+        }
+
+        // 3. Center-weighted pick
+        int cr = rows / 2;
+        int cc = cols / 2;
+        bgf::Move<char> best = moves[0];
+        int bestDist = 999;
+        for (const auto &mv : moves)
+        {
+            int d = std::abs(mv.get_x() - cr) + std::abs(mv.get_y() - cc);
+            if (d < bestDist)
+            {
+                bestDist = d;
+                best = mv;
+            }
+        }
+        return best;
+    }
+};
+
+class NumericalSmartOrRandomPlayer : public bgf::Player<int>
+{
+private:
+    bool smart;
+    std::mt19937 rng{std::random_device{}()};
+
+    static bool check15(const std::vector<std::vector<int>> &b)
+    {
+        for (int i = 0; i < 3; ++i)
+        {
+            if (b[i][0] && b[i][1] && b[i][2] && b[i][0] + b[i][1] + b[i][2] == 15) return true;
+            if (b[0][i] && b[1][i] && b[2][i] && b[0][i] + b[1][i] + b[2][i] == 15) return true;
+        }
+        if (b[0][0] && b[1][1] && b[2][2] && b[0][0] + b[1][1] + b[2][2] == 15) return true;
+        if (b[0][2] && b[1][1] && b[2][0] && b[0][2] + b[1][1] + b[2][0] == 15) return true;
+        return false;
+    }
+
+public:
+    NumericalSmartOrRandomPlayer(std::string name, int paritySymbol, bool isSmart)
+        : bgf::Player<int>(std::move(name), paritySymbol, isSmart ? bgf::PlayerType::AI : bgf::PlayerType::RANDOM),
+          smart(isSmart) {}
+
+    std::optional<bgf::Move<int>> choose_move() override
+    {
+        const bgf::Board<int> *b = this->get_board_ptr();
+        if (!b)
+            return std::nullopt;
+        const auto &mat = b->get_board_matrix();
+
+        std::vector<int> avail;
+        for (int num = 1; num <= 9; ++num)
+        {
+            if (g_numUsed[num])
+                continue;
+            if (this->symbol == 1 && num % 2 != 0)
+                avail.push_back(num);
+            else if (this->symbol == 2 && num % 2 == 0)
+                avail.push_back(num);
+        }
+
+        std::vector<bgf::Move<int>> moves;
+        for (int r = 0; r < 3; ++r)
+            for (int c = 0; c < 3; ++c)
+                if (mat[r][c] == 0)
+                    for (int n : avail)
+                        moves.emplace_back(r, c, n);
+
+        if (moves.empty())
+            return std::nullopt;
+
+        if (smart)
+        {
+            for (const auto &mv : moves)
+            {
+                auto sim = mat;
+                sim[mv.get_x()][mv.get_y()] = mv.get_symbol();
+                if (check15(sim))
+                    return mv;
+            }
+            for (const auto &mv : moves)
+                if (mv.get_x() == 1 && mv.get_y() == 1)
+                    return mv;
+        }
+
+        return moves[std::uniform_int_distribution<int>(0, static_cast<int>(moves.size()) - 1)(rng)];
+    }
+};
+
+// ============================================================================
+// UI Helper Functions
+// ============================================================================
+
+bool IsCellValidForActiveGame(int r, int c)
+{
+    const GameMeta &meta = kGames[static_cast<int>(g_activeGame)];
+    if (r < 0 || r >= meta.rows || c < 0 || c >= meta.cols)
+        return false;
+    if (g_activeGame == GameId::PYRAMID)
+    {
+        if (r == 0 && c != 2) return false;
+        if (r == 1 && (c == 0 || c == 4)) return false;
+    }
+    else if (g_activeGame == GameId::DIAMOND)
+    {
+        if (std::abs(r - 3) + std::abs(c - 3) > 3) return false;
+    }
+    return true;
+}
+
+std::string CellLabelText(int r, int c, bool revealHidden)
+{
+    if (g_activeGame == GameId::NUMERICAL)
+    {
+        if (!g_numGame) return " ";
+        int v = g_numGame->get_board().get_cell(r, c);
+        return (v == 0) ? " " : std::to_string(v);
+    }
+
+    if (!g_charGame) return " ";
+    const auto mat = revealHidden
+                         ? g_charGame->get_board().get_board_matrix()
+                         : g_charGame->get_board().get_display_matrix();
+    char ch = mat[r][c];
+    if (ch == '\0' || ch == '.' || ch == '#')
+        ch = ' ';
+    return std::string(1, ch);
+}
+
+void RefreshPickersAndGridLayout(HWND hwnd)
+{
+    const GameMeta &meta = kGames[static_cast<int>(g_activeGame)];
+
+    int areaX = 265;
+    int areaY = 122;
+    int maxW = 680;
+    int maxH = 445;
+
+    int cellW = std::min(115, (maxW - (meta.cols - 1) * 6) / meta.cols);
+    int cellH = std::min(115, (maxH - (meta.rows - 1) * 6) / meta.rows);
+    int cellSz = std::min(cellW, cellH);
+
+    int totalW = meta.cols * cellSz + (meta.cols - 1) * 6;
+    int startX = areaX + (maxW - totalW) / 2;
+    int startY = areaY;
+
+    HFONT font = (cellSz >= 90) ? g_cellFontLarge : (cellSz >= 68) ? g_cellFontMed : g_cellFontSmall;
+
+    for (int r = 0; r < 7; ++r)
+    {
+        for (int c = 0; c < 7; ++c)
+        {
+            if (IsCellValidForActiveGame(r, c))
+            {
+                MoveWindow(g_cells[r][c],
+                           startX + c * (cellSz + 6),
+                           startY + r * (cellSz + 6),
+                           cellSz, cellSz, TRUE);
+                SendMessageA(g_cells[r][c], WM_SETFONT, (WPARAM)font, TRUE);
+                ShowWindow(g_cells[r][c], SW_SHOW);
+            }
+            else
+            {
+                ShowWindow(g_cells[r][c], SW_HIDE);
+            }
+        }
+    }
+
+    // Show/hide Word A-Z picker or Numerical 1-9 picker
+    bool showLetters = (g_activeGame == GameId::WORD_XO);
+    bool showNums = (g_activeGame == GameId::NUMERICAL);
+
+    for (int i = 0; i < 26; ++i)
+        ShowWindow(g_letterBtns[i], showLetters ? SW_SHOW : SW_HIDE);
+
+    for (int n = 1; n <= 9; ++n)
+        ShowWindow(g_numBtns[n], showNums ? SW_SHOW : SW_HIDE);
+
+    if (showLetters)
+    {
+        std::string lbl = std::string("Selected Letter: ") + g_selectedLetter + "  (click a letter, then click a board cell)";
+        SetWindowTextA(g_pickerLabel, lbl.c_str());
+        ShowWindow(g_pickerLabel, SW_SHOW);
+    }
+    else if (showNums)
+    {
+        std::string lbl = "Selected Number: " + std::to_string(g_selectedNum) + "  (P1=Odd, P2=Even, each used once)";
+        SetWindowTextA(g_pickerLabel, lbl.c_str());
+        ShowWindow(g_pickerLabel, SW_SHOW);
+    }
+    else
+    {
+        ShowWindow(g_pickerLabel, SW_HIDE);
+    }
+
+    InvalidateRect(hwnd, nullptr, TRUE);
+}
+
+void UpdateScreen(HWND hwnd)
+{
+    bool isOver = false;
+    std::string statusMsg;
+
+    if (g_activeGame == GameId::NUMERICAL)
+    {
+        isOver = (g_numGame->get_status() != bgf::GameStatus::IN_PROGRESS);
+        if (isOver)
+        {
+            statusMsg = g_numGame->get_status_message();
+        }
+        else
+        {
+            int parity = g_numGame->get_current_player().get_symbol();
+            statusMsg = "Turn: " + g_numGame->get_current_player().get_name() +
+                        (parity == 1 ? " (Pick Odd: 1,3,5,7,9)" : " (Pick Even: 2,4,6,8)");
+
+            // Ensure selected number matches active parity & is unused
+            bool validSel = (g_selectedNum >= 1 && g_selectedNum <= 9 && !g_numUsed[g_selectedNum] &&
+                             ((parity == 1 && g_selectedNum % 2 != 0) || (parity == 2 && g_selectedNum % 2 == 0)));
+            if (!validSel)
+            {
+                for (int n = 1; n <= 9; ++n)
+                {
+                    if (!g_numUsed[n] && ((parity == 1 && n % 2 != 0) || (parity == 2 && n % 2 == 0)))
+                    {
+                        g_selectedNum = n;
+                        break;
+                    }
+                }
+            }
+            for (int n = 1; n <= 9; ++n)
+            {
+                bool allowed = !isOver && !g_numUsed[n] &&
+                               ((parity == 1 && n % 2 != 0) || (parity == 2 && n % 2 == 0));
+                EnableWindow(g_numBtns[n], allowed);
+            }
+            std::string lbl = "Selected Number: " + std::to_string(g_selectedNum) + "  (P1=Odd, P2=Even, each used once)";
+            SetWindowTextA(g_pickerLabel, lbl.c_str());
+        }
+    }
+    else
+    {
+        isOver = (g_charGame->get_status() != bgf::GameStatus::IN_PROGRESS);
+        if (isOver)
+        {
+            statusMsg = g_charGame->get_status_message();
+            if (g_activeGame == GameId::SUS)
+            {
+                const auto &sus = dynamic_cast<const SUSBoard &>(g_charGame->get_board());
+                statusMsg += "  |  Score S: " + std::to_string(sus.get_score_s()) +
+                             " - U: " + std::to_string(sus.get_score_u());
+            }
+            else if (g_activeGame == GameId::FIVE_XO)
+            {
+                const auto &five = dynamic_cast<const FiveXOBoard &>(g_charGame->get_board());
+                statusMsg += "  |  3-in-a-row X: " + std::to_string(five.count_sequences('X')) +
+                             " - O: " + std::to_string(five.count_sequences('O'));
+            }
+        }
+        else
+        {
+            statusMsg = "Turn: " + g_charGame->get_current_player().get_name() +
+                        " (" + std::string(1, g_charGame->get_current_player().get_symbol()) + ")";
+
+            if (g_activeGame == GameId::SUS)
+            {
+                const auto &sus = dynamic_cast<const SUSBoard &>(g_charGame->get_board());
+                statusMsg += "  |  S: " + std::to_string(sus.get_score_s()) +
+                             "  U: " + std::to_string(sus.get_score_u());
+            }
+            else if (g_activeGame == GameId::FIVE_XO)
+            {
+                const auto &five = dynamic_cast<const FiveXOBoard &>(g_charGame->get_board());
+                statusMsg += "  |  Sequences X: " + std::to_string(five.count_sequences('X')) +
+                             "  O: " + std::to_string(five.count_sequences('O'));
+            }
+            else if (g_activeGame == GameId::FOUR_BY_FOUR && g_fourByFourOrigin)
+            {
+                statusMsg += "  |  Selected (" + std::to_string(g_fourByFourOrigin->first) + "," +
+                             std::to_string(g_fourByFourOrigin->second) + ") -> click adjacent empty cell";
+            }
+        }
+    }
+
+    SetWindowTextA(g_statusText, statusMsg.c_str());
+
+    const GameMeta &meta = kGames[static_cast<int>(g_activeGame)];
+    std::string rulesLine = g_hintMessage.empty() ? meta.rules : g_hintMessage;
+    SetWindowTextA(g_rulesText, rulesLine.c_str());
+
+    for (int r = 0; r < 7; ++r)
+    {
+        for (int c = 0; c < 7; ++c)
+        {
+            if (IsCellValidForActiveGame(r, c))
+            {
+                std::string txt = CellLabelText(r, c, isOver);
+                SetWindowTextA(g_cells[r][c], txt.c_str());
+                EnableWindow(g_cells[r][c], !isOver);
+                InvalidateRect(g_cells[r][c], nullptr, FALSE);
+            }
+        }
+    }
+
+    if (isOver)
+    {
+        MessageBoxA(hwnd, statusMsg.c_str(), meta.title, MB_OK | MB_ICONINFORMATION);
+    }
+}
+
+void StartGame(HWND hwnd, GameId gid, OpponentMode mode)
+{
+    g_activeGame = gid;
+    g_mode = mode;
+    g_fourByFourOrigin.reset();
+    g_hintCell.reset();
+    g_hintMessage.clear();
+    g_selectedLetter = 'A';
+    g_selectedNum = 1;
+    std::fill(std::begin(g_numUsed), std::end(g_numUsed), false);
+
+    g_charGame.reset();
+    g_numGame.reset();
+
+    if (gid == GameId::NUMERICAL)
+    {
+        auto board = std::make_shared<Numerical>();
+        auto p1 = std::make_shared<bgf::Player<int>>("Player 1", 1, bgf::PlayerType::HUMAN);
+        std::shared_ptr<bgf::Player<int>> p2;
+        if (mode == OpponentMode::VS_SMART_AI)
+            p2 = std::make_shared<NumericalSmartOrRandomPlayer>("Smart AI", 2, true);
+        else if (mode == OpponentMode::VS_RANDOM)
+            p2 = std::make_shared<NumericalSmartOrRandomPlayer>("Random Bot", 2, false);
+        else
+            p2 = std::make_shared<bgf::Player<int>>("Player 2", 2, bgf::PlayerType::HUMAN);
+
+        g_numGame = std::make_unique<bgf::GameEngine<int>>(board, std::array{p1, p2}, nullptr);
+    }
+    else
+    {
+        std::shared_ptr<bgf::Board<char>> board;
+        char sym1 = 'X';
+        char sym2 = 'O';
+
+        switch (gid)
+        {
+        case GameId::XO:
+            board = std::make_shared<XOBoard>();
+            break;
+        case GameId::SUS:
+            board = std::make_shared<SUSBoard>();
+            sym1 = 'S';
+            sym2 = 'U';
+            break;
+        case GameId::FOUR_IN_A_ROW:
+            board = std::make_shared<FourInARowBoard>();
+            break;
+        case GameId::FIVE_XO:
+            board = std::make_shared<FiveXOBoard>();
+            break;
+        case GameId::WORD_XO:
+            if (!g_wordDict)
+                g_wordDict = LoadBestDictionary();
+            board = std::make_shared<WordXOBoard>(g_wordDict);
+            break;
+        case GameId::MISERE:
+            board = std::make_shared<MisereBoard>();
+            break;
+        case GameId::DIAMOND:
+            board = std::make_shared<DiamondBoard>();
+            break;
+        case GameId::FOUR_BY_FOUR:
+            board = std::make_shared<FourByFourBoard>();
+            break;
+        case GameId::PYRAMID:
+            board = std::make_shared<PyramidBoard>();
+            break;
+        case GameId::INFINITY_XO:
+            board = std::make_shared<InfinityXOBoard>();
+            break;
+        case GameId::MEMORY_XO:
+        default:
+            board = std::make_shared<MemoryXOBoard>();
+            break;
+        }
+
+        std::string n1 = std::string("Player ") + sym1;
+        auto p1 = std::make_shared<bgf::Player<char>>(n1, sym1, bgf::PlayerType::HUMAN);
+        std::shared_ptr<bgf::Player<char>> p2;
+
+        if (mode == OpponentMode::VS_SMART_AI)
+        {
+            if (gid == GameId::XO)
+                p2 = std::make_shared<XOMinimaxPlayer>("Smart AI", sym2);
+            else
+                p2 = std::make_shared<UnifiedCharSmartAI>("Smart AI", sym2, gid, g_wordDict);
+        }
+        else if (mode == OpponentMode::VS_RANDOM)
+        {
+            p2 = std::make_shared<bgf::RandomPlayer<char>>("Random Bot", sym2);
+        }
+        else
+        {
+            std::string n2 = std::string("Player ") + sym2;
+            p2 = std::make_shared<bgf::Player<char>>(n2, sym2, bgf::PlayerType::HUMAN);
+        }
+
+        g_charGame = std::make_unique<bgf::GameEngine<char>>(board, std::array{p1, p2}, nullptr);
+    }
+
+    RefreshPickersAndGridLayout(hwnd);
+    UpdateScreen(hwnd);
+}
+
+void ComputeAIHint(HWND hwnd)
+{
+    g_hintCell.reset();
+    if (g_activeGame == GameId::NUMERICAL)
+    {
+        if (!g_numGame || g_numGame->get_status() != bgf::GameStatus::IN_PROGRESS)
+            return;
+        NumericalSmartOrRandomPlayer coach("AI Coach", g_numGame->get_current_player().get_symbol(), true);
+        coach.set_board_ptr(&g_numGame->get_board());
+        if (auto mv = coach.choose_move())
+        {
+            g_hintCell = std::make_pair(mv->get_x(), mv->get_y());
+            g_selectedNum = mv->get_symbol();
+            g_hintMessage = "AI Hint: Place " + std::to_string(mv->get_symbol()) +
+                            " at (" + std::to_string(mv->get_x()) + "," + std::to_string(mv->get_y()) + ")";
+        }
+    }
+    else
+    {
+        if (!g_charGame || g_charGame->get_status() != bgf::GameStatus::IN_PROGRESS)
+            return;
+        char sym = g_charGame->get_current_player().get_symbol();
+        std::optional<bgf::Move<char>> mv;
+        if (g_activeGame == GameId::XO)
+        {
+            XOMinimaxPlayer coach("AI Coach", sym);
+            coach.set_board_ptr(&g_charGame->get_board());
+            mv = coach.choose_move();
+        }
+        else
+        {
+            UnifiedCharSmartAI coach("AI Coach", sym, g_activeGame, g_wordDict);
+            coach.set_board_ptr(&g_charGame->get_board());
+            mv = coach.choose_move();
+        }
+
+        if (mv)
+        {
+            g_hintCell = std::make_pair(mv->get_x(), mv->get_y());
+            if (g_activeGame == GameId::WORD_XO)
+                g_selectedLetter = mv->get_symbol();
+            if (mv->has_origin())
+            {
+                g_hintMessage = "AI Hint: Slide (" + std::to_string(*mv->get_from_x()) + "," +
+                                std::to_string(*mv->get_from_y()) + ") -> (" +
+                                std::to_string(mv->get_x()) + "," + std::to_string(mv->get_y()) + ")";
+            }
+            else
+            {
+                g_hintMessage = "AI Hint: Play '" + std::string(1, mv->get_symbol()) + "' at (" +
+                                std::to_string(mv->get_x()) + "," + std::to_string(mv->get_y()) + ")";
+            }
+        }
+    }
+    UpdateScreen(hwnd);
+}
+
+void DrawBoardCellOwner(const DRAWITEMSTRUCT *dis)
+{
+    int id = static_cast<int>(dis->CtlID) - IDC_CELL_BASE;
+    int r = id / 7;
+    int c = id % 7;
+
+    HDC hdc = dis->hDC;
+    RECT rc = dis->rcItem;
+
+    // Background fill
+    bool isHint = (g_hintCell && g_hintCell->first == r && g_hintCell->second == c);
+    bool isSelOrigin = (g_fourByFourOrigin && g_fourByFourOrigin->first == r && g_fourByFourOrigin->second == c);
+
+    COLORREF bg = CLR_WHITE;
+    COLORREF border = CLR_BROWN_BORDER;
+    int borderW = 2;
+
+    if (isHint || isSelOrigin)
+    {
+        bg = CLR_SKY_TINT;
+        border = CLR_SKY_STRONG;
+        borderW = 3;
+    }
+
+    HBRUSH fillBrush = CreateSolidBrush(bg);
+    HBRUSH frameBrush = CreateSolidBrush(CLR_BEIGE_BG);
+    FillRect(hdc, &rc, frameBrush);
+
+    HPEN pen = CreatePen(PS_SOLID, borderW, border);
+    HGDIOBJ oldPen = SelectObject(hdc, pen);
+    HGDIOBJ oldBrush = SelectObject(hdc, fillBrush);
+    RoundRect(hdc, rc.left + 1, rc.top + 1, rc.right - 1, rc.bottom - 1, 14, 14);
+    SelectObject(hdc, oldBrush);
+    SelectObject(hdc, oldPen);
+    DeleteObject(pen);
+    DeleteObject(fillBrush);
+    DeleteObject(frameBrush);
+
+    char buf[8] = {};
+    GetWindowTextA(dis->hwndItem, buf, 7);
+    if (buf[0] != '\0' && buf[0] != ' ')
+    {
+        COLORREF txtColor = CLR_BROWN_DARK;
+        if (buf[0] == 'O' || buf[0] == 'o' || buf[0] == 'U' || buf[0] == '?')
+            txtColor = CLR_SKY_STRONG;
+        SetBkMode(hdc, TRANSPARENT);
+        SetTextColor(hdc, txtColor);
+        RECT textRc = rc;
+        DrawTextA(hdc, buf, -1, &textRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    }
+}
+
+LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
+{
+    if (msg == WM_CREATE)
+    {
+        g_bgBrush = CreateSolidBrush(CLR_BEIGE_BG);
+        g_titleFont = CreateFontA(20, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
+                                  DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                                  CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, "Segoe UI");
+        g_uiFont = CreateFontA(15, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
+                               DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                               CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, "Segoe UI");
+        g_cellFontLarge = CreateFontA(46, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
+                                      DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                                      CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, "Segoe UI");
+        g_cellFontMed = CreateFontA(32, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
+                                    DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                                    CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, "Segoe UI");
+        g_cellFontSmall = CreateFontA(24, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
+                                      DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                                      CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, "Segoe UI");
+
+        HWND hdr = CreateWindowA("STATIC", "12-Game Studio (Win32)", WS_VISIBLE | WS_CHILD,
+                                 16, 16, 230, 26, hwnd, nullptr, nullptr, nullptr);
+        SendMessageA(hdr, WM_SETFONT, (WPARAM)g_titleFont, TRUE);
+
+        // 12 Game Selector Buttons
+        for (int i = 0; i < static_cast<int>(GameId::COUNT); ++i)
+        {
+            g_gameButtons[i] = CreateWindowA("BUTTON", kGames[i].title, WS_VISIBLE | WS_CHILD,
+                                             16, 52 + i * 44, 228, 38,
+                                             hwnd, (HMENU)(INT_PTR)(IDC_GAME_BASE + i), nullptr, nullptr);
+            SendMessageA(g_gameButtons[i], WM_SETFONT, (WPARAM)g_uiFont, TRUE);
+        }
+
+        // Mode & Hint Buttons
+        HWND b1 = CreateWindowA("BUTTON", "Human vs Smart AI", WS_VISIBLE | WS_CHILD,
+                                265, 14, 165, 36, hwnd, (HMENU)(INT_PTR)IDC_MODE_AI, nullptr, nullptr);
+        HWND b2 = CreateWindowA("BUTTON", "Human vs Random", WS_VISIBLE | WS_CHILD,
+                                440, 14, 160, 36, hwnd, (HMENU)(INT_PTR)IDC_MODE_RANDOM, nullptr, nullptr);
+        HWND b3 = CreateWindowA("BUTTON", "2 Players", WS_VISIBLE | WS_CHILD,
+                                610, 14, 130, 36, hwnd, (HMENU)(INT_PTR)IDC_MODE_HUMAN, nullptr, nullptr);
+        HWND b4 = CreateWindowA("BUTTON", "AI Hint", WS_VISIBLE | WS_CHILD,
+                                750, 14, 195, 36, hwnd, (HMENU)(INT_PTR)IDC_BTN_HINT, nullptr, nullptr);
+        for (HWND b : {b1, b2, b3, b4})
+            SendMessageA(b, WM_SETFONT, (WPARAM)g_uiFont, TRUE);
+
+        g_statusText = CreateWindowA("STATIC", "", WS_VISIBLE | WS_CHILD | SS_CENTER,
+                                     265, 58, 680, 24, hwnd, nullptr, nullptr, nullptr);
+        SendMessageA(g_statusText, WM_SETFONT, (WPARAM)g_titleFont, TRUE);
+
+        g_rulesText = CreateWindowA("STATIC", "", WS_VISIBLE | WS_CHILD | SS_CENTER,
+                                    265, 86, 680, 22, hwnd, nullptr, nullptr, nullptr);
+        SendMessageA(g_rulesText, WM_SETFONT, (WPARAM)g_uiFont, TRUE);
+
+        // Create 7x7 Pool of Owner-Drawn Board Cells
+        for (int r = 0; r < 7; ++r)
+        {
+            for (int c = 0; c < 7; ++c)
+            {
+                int id = IDC_CELL_BASE + r * 7 + c;
+                g_cells[r][c] = CreateWindowA("BUTTON", " ", WS_CHILD | BS_OWNERDRAW,
+                                              0, 0, 50, 50, hwnd, (HMENU)(INT_PTR)id, nullptr, nullptr);
+            }
+        }
+
+        // Picker Label
+        g_pickerLabel = CreateWindowA("STATIC", "", WS_CHILD | SS_CENTER,
+                                      265, 572, 680, 20, hwnd, nullptr, nullptr, nullptr);
+        SendMessageA(g_pickerLabel, WM_SETFONT, (WPARAM)g_uiFont, TRUE);
+
+        // A-Z Letter Picker (2 rows of 13)
+        for (int i = 0; i < 26; ++i)
+        {
+            char lbl[2] = {static_cast<char>('A' + i), '\0'};
+            int row = i / 13;
+            int col = i % 13;
+            g_letterBtns[i] = CreateWindowA("BUTTON", lbl, WS_CHILD,
+                                            285 + col * 49, 595 + row * 30, 44, 26,
+                                            hwnd, (HMENU)(INT_PTR)(IDC_LETTER_BASE + i), nullptr, nullptr);
+            SendMessageA(g_letterBtns[i], WM_SETFONT, (WPARAM)g_uiFont, TRUE);
+        }
+
+        // 1-9 Numerical Picker
+        for (int n = 1; n <= 9; ++n)
+        {
+            std::string lbl = std::to_string(n);
+            g_numBtns[n] = CreateWindowA("BUTTON", lbl.c_str(), WS_CHILD,
+                                         355 + (n - 1) * 56, 600, 48, 34,
+                                         hwnd, (HMENU)(INT_PTR)(IDC_NUM_BASE + n - 1), nullptr, nullptr);
+            SendMessageA(g_numBtns[n], WM_SETFONT, (WPARAM)g_uiFont, TRUE);
+        }
+
+        StartGame(hwnd, GameId::XO, OpponentMode::VS_SMART_AI);
+        return 0;
+    }
+
+    if (msg == WM_CTLCOLORSTATIC)
+    {
+        HDC hdc = (HDC)wParam;
+        SetBkColor(hdc, CLR_BEIGE_BG);
+        SetTextColor(hdc, ((HWND)lParam == g_statusText) ? CLR_SKY_STRONG : CLR_BROWN_DARK);
+        return (LRESULT)g_bgBrush;
+    }
+
+    if (msg == WM_DRAWITEM)
+    {
+        const auto *dis = reinterpret_cast<const DRAWITEMSTRUCT *>(lParam);
+        if (dis && dis->CtlID >= IDC_CELL_BASE && dis->CtlID < IDC_CELL_BASE + 49)
+        {
+            DrawBoardCellOwner(dis);
+            return TRUE;
+        }
+    }
+
+    if (msg == WM_COMMAND)
+    {
+        int id = LOWORD(wParam);
+
+        if (id >= IDC_GAME_BASE && id < IDC_GAME_BASE + static_cast<int>(GameId::COUNT))
+        {
+            StartGame(hwnd, static_cast<GameId>(id - IDC_GAME_BASE), g_mode);
+            return 0;
+        }
+        if (id == IDC_MODE_AI)
+        {
+            StartGame(hwnd, g_activeGame, OpponentMode::VS_SMART_AI);
+            return 0;
+        }
+        if (id == IDC_MODE_RANDOM)
+        {
+            StartGame(hwnd, g_activeGame, OpponentMode::VS_RANDOM);
+            return 0;
+        }
+        if (id == IDC_MODE_HUMAN)
+        {
+            StartGame(hwnd, g_activeGame, OpponentMode::TWO_PLAYERS);
+            return 0;
+        }
+        if (id == IDC_BTN_HINT)
+        {
+            ComputeAIHint(hwnd);
+            return 0;
+        }
+
+        if (id >= IDC_LETTER_BASE && id < IDC_LETTER_BASE + 26)
+        {
+            g_selectedLetter = static_cast<char>('A' + (id - IDC_LETTER_BASE));
+            std::string lbl = std::string("Selected Letter: ") + g_selectedLetter + "  (click a letter, then click a board cell)";
+            SetWindowTextA(g_pickerLabel, lbl.c_str());
+            return 0;
+        }
+
+        if (id >= IDC_NUM_BASE && id < IDC_NUM_BASE + 9)
+        {
+            g_selectedNum = 1 + (id - IDC_NUM_BASE);
+            std::string lbl = "Selected Number: " + std::to_string(g_selectedNum) + "  (P1=Odd, P2=Even, each used once)";
+            SetWindowTextA(g_pickerLabel, lbl.c_str());
+            return 0;
+        }
+
+        if (id >= IDC_CELL_BASE && id < IDC_CELL_BASE + 49)
+        {
+            int idx = id - IDC_CELL_BASE;
+            int r = idx / 7;
+            int c = idx % 7;
+            g_hintCell.reset();
+            g_hintMessage.clear();
+
+            if (g_activeGame == GameId::NUMERICAL)
+            {
+                if (!g_numGame || g_numGame->get_status() != bgf::GameStatus::IN_PROGRESS)
+                    return 0;
+                if (g_numUsed[g_selectedNum])
+                    return 0;
+
+                if (g_numGame->submit_move(bgf::Move<int>(r, c, g_selectedNum)))
+                {
+                    g_numUsed[g_selectedNum] = true;
+                    if (g_numGame->get_status() == bgf::GameStatus::IN_PROGRESS &&
+                        g_numGame->get_current_player().get_type() != bgf::PlayerType::HUMAN)
+                    {
+                        // Let AI/Random make its move & record used number
+                        auto before = g_numGame->get_board().get_board_matrix();
+                        if (g_numGame->step_ai())
+                        {
+                            const auto &after = g_numGame->get_board().get_board_matrix();
+                            for (int rr = 0; rr < 3; ++rr)
+                                for (int cc = 0; cc < 3; ++cc)
+                                    if (before[rr][cc] == 0 && after[rr][cc] != 0)
+                                        g_numUsed[after[rr][cc]] = true;
+                        }
+                    }
+                    UpdateScreen(hwnd);
+                }
+                return 0;
+            }
+
+            if (!g_charGame || g_charGame->get_status() != bgf::GameStatus::IN_PROGRESS)
+                return 0;
+
+            char sym = g_charGame->get_current_player().get_symbol();
+
+            if (g_activeGame == GameId::FOUR_BY_FOUR)
+            {
+                char clicked = g_charGame->get_board().get_cell(r, c);
+                if (clicked == sym)
+                {
+                    g_fourByFourOrigin = std::make_pair(r, c);
+                    UpdateScreen(hwnd);
+                    return 0;
+                }
+                if (g_fourByFourOrigin)
+                {
+                    if (g_charGame->submit_move(bgf::Move<char>(r, c, sym, g_fourByFourOrigin->first, g_fourByFourOrigin->second)))
+                    {
+                        g_fourByFourOrigin.reset();
+                        g_charGame->step_ai();
+                        UpdateScreen(hwnd);
+                    }
+                }
+                return 0;
+            }
+
+            char playSym = (g_activeGame == GameId::WORD_XO) ? g_selectedLetter : sym;
+            if (g_charGame->submit_move(bgf::Move<char>(r, c, playSym)))
+            {
+                g_charGame->step_ai();
+                UpdateScreen(hwnd);
+            }
+            return 0;
+        }
+    }
+
+    if (msg == WM_DESTROY)
+    {
+        if (g_bgBrush) DeleteObject(g_bgBrush);
+        if (g_titleFont) DeleteObject(g_titleFont);
+        if (g_uiFont) DeleteObject(g_uiFont);
+        if (g_cellFontLarge) DeleteObject(g_cellFontLarge);
+        if (g_cellFontMed) DeleteObject(g_cellFontMed);
+        if (g_cellFontSmall) DeleteObject(g_cellFontSmall);
+        PostQuitMessage(0);
+        return 0;
+    }
+
+    return DefWindowProcA(hwnd, msg, wParam, lParam);
+}
+
+} // namespace
+
+int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow)
+{
+    WNDCLASSA wc = {};
+    wc.lpfnWndProc = WindowProc;
+    wc.hInstance = hInstance;
+    wc.lpszClassName = "All12GamesWindow";
+    wc.hbrBackground = CreateSolidBrush(CLR_BEIGE_BG);
+    wc.hCursor = LoadCursorA(nullptr, IDC_ARROW);
+    RegisterClassA(&wc);
+
+    HWND hwnd = CreateWindowA(
+        "All12GamesWindow",
+        "12-Game Studio - BoardGame Framework Win32 GUI",
+        WS_OVERLAPPEDWINDOW & ~WS_THICKFRAME & ~WS_MAXIMIZEBOX,
+        CW_USEDEFAULT, CW_USEDEFAULT, 985, 705,
+        nullptr, nullptr, hInstance, nullptr);
+
+    ShowWindow(hwnd, nCmdShow);
+    UpdateWindow(hwnd);
+
+    MSG msg;
+    while (GetMessageA(&msg, nullptr, 0, 0))
+    {
+        TranslateMessage(&msg);
+        DispatchMessageA(&msg);
+    }
+    return 0;
+}
